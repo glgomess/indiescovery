@@ -39,14 +39,6 @@ parses the raw `QUERY_STRING` by hand instead of using the request's parsed bag.
 
 ## Known fragilities
 
-**A Steam outage is indistinguishable from an empty library.** `SteamClient::getOwnedGames()`
-returns `[]` both when the profile is private and when Steam returns a 5xx or times out. That is
-harmless today because nothing is persisted. It stops being harmless the moment libraries are
-cached or stored: an outage would then overwrite a user's real library with an empty one. Before
-adding persistence, `getOwnedGames()` must distinguish "Steam said you own nothing" from "Steam did
-not answer" — return a result object or throw on transport failure — and the write path must skip
-the update on failure rather than write an empty set. Marked in the code with a `ponytail:` comment.
-
 **Steam's login is OpenID 2.0, not OIDC.** The spec has been deprecated since 2014 and Steam is one
 of the last large providers still running it. There is no fallback: if Steam retires the endpoint,
 nobody can sign in. Accepted risk — a Steam-library product has no meaningful alternative identity
@@ -62,6 +54,45 @@ transport failure must never be read as a valid signature — and is asserted by
 `src/main/resources/application.properties` in the Kotlin tree. Deleting the file does not remove
 it from history, so the key must be revoked at https://steamcommunity.com/dev/apikey and replaced.
 The new key lives only in `.env`.
+
+## Upstream failure is never data (fixed 2026-10-19)
+
+`SteamClient::get()` throws `App\Services\UpstreamUnavailable` on any transport error or non-2xx
+status, matching `SteamStore` and `SteamSpyClient`. **Only a 200 response is an answer**: an outage,
+a timeout and a revoked API key can no longer be read as "this user owns nothing", which would have
+let the coming library-sync overwrite a real library with an empty set.
+
+Degrading is now opt-in per caller rather than the default:
+
+| Caller | On `UpstreamUnavailable` | Why |
+|---|---|---|
+| `getOwnedGames()` | propagates | The write path must skip the update, not persist an empty library. |
+| `getPlayerSummary()` | catches, returns `null` | Display only; a missing persona name costs nothing. |
+| `getAppList()` | catches, returns `null` | `catalog:discover` reads `null` as "stop this run"; its cursor survives in `crawl_state`. |
+| `HomeController` | catches, renders a message | Rule #8: the page must not 500. |
+
+An empty library still returns `[]`, because a private profile answers 200 with an empty `response`
+object. Distinguishing *private* from *genuinely empty* needs the `library_private` column in the
+data-storage spec and is not implemented.
+
+Asserted by `SteamClientTest::test_steam_outage_throws_instead_of_reporting_an_empty_library`,
+`test_transport_failure_throws`, `test_rejected_api_key_throws`, and — at the HTTP boundary —
+`SteamAuthFlowTest::test_home_survives_a_steam_outage`.
+
+## pgvector
+
+`compose.yaml` runs `pgvector/pgvector:pg17` rather than `postgres:17`, because the official image
+does not ship the extension. `2026_10_19_000000_enable_pgvector.php` runs
+`CREATE EXTENSION IF NOT EXISTS vector`, guarded to the `pgsql` driver so the SQLite test suite
+still migrates. Nothing declares a `vector` column yet; the extension lands first so the migration
+that does cannot fail on a fresh database.
+
+If a later migration fails with `could not open extension control file ".../vector.control"`, the
+database is running the plain `postgres` image. Switching the image is not enough on an existing
+volume — the extension installs per database, so re-run `php artisan migrate`.
+
+Covered by `PgvectorExtensionTest`, which uses `pretend()` to capture the SQL for both drivers
+without connecting to either.
 
 ## Configuration
 

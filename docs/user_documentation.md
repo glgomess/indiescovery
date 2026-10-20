@@ -73,4 +73,9 @@ to. Steam validates the OpenID realm against it, so browsing to `127.0.0.1` whil
 **"0 games" for an account that owns games.** Your Steam profile's game details are set to private.
 Steam returns an empty response for private profiles rather than an error.
 
+**"Steam is not answering right now".** Steam did not respond, or rejected your API key. Check
+`STEAM_API_KEY` in `.env` is set and still valid at https://steamcommunity.com/dev/apikey; otherwise
+it is a Steam outage, and the page recovers on its own. This message is deliberate — the app will
+not tell you that you own no games when it simply could not ask.
+
 **`could not find driver`.** The `pdo_pgsql` extension is not enabled — see Requirements above.
