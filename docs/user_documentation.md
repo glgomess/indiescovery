@@ -84,9 +84,15 @@ again; if it keeps failing, check that Steam is reachable.
 
 **"0 games" for an account that owns games.** Your Steam game details are private; see "Logging in".
 
-**"Steam is not answering right now".** Steam did not respond, or rejected your API key. Check
-`STEAM_API_KEY` in `.env` is set and still valid at https://steamcommunity.com/dev/apikey; otherwise
-it is a Steam outage, and the page recovers on its own. This message is deliberate — the app will
-not tell you that you own no games when it simply could not ask.
+**Logged in, but the game list is empty and your profile is not private.** Steam did not answer
+when we asked for your library, or it rejected the API key. Check that `STEAM_API_KEY` in `.env` is
+set and still valid at https://steamcommunity.com/dev/apikey. Otherwise it is a Steam outage: log in
+again later and the library fills in. Nothing was overwritten — the app never records "owns no
+games" when it simply could not ask.
+
+**Playtime looks out of date.** A stored library is trusted for 7 days
+(`LIBRARY_RESYNC_DAYS`), and the refresh runs after the page loads, so the newest numbers appear on
+the login after the one that fetched them. Past 30 days (`LIBRARY_MAX_STALE_DAYS`) the login waits
+for the refresh instead.
 
 **`could not find driver`.** The `pdo_pgsql` extension is not enabled — see Requirements above.
