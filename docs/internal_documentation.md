@@ -69,23 +69,170 @@ session, stores `steam_id`, runs `LibrarySync::run()` and redirects to `FRONTEND
 (`FRONTEND_URL/?login=failed` if verification fails). There is no Laravel auth guard: the session
 key is the login, and `RequireSteamAuth` returns `401 {"error":"unauthenticated"}` for `api/*`.
 
-**Sync.** `LibrarySync` upserts the `users` row from `GetPlayerSummaries` and sets `last_login_at`.
-If `library_synced_at` is null or older than `config('library.resync_days')` (7), it fetches
-`GetOwnedGames` and upserts `owned_games` on `(steam_id, app_id)`. `first_seen_at` is insert-only
-(excluded from the upsert's update columns); rows missing from a later sync are never deleted.
-The upsert and the `library_synced_at` stamp share one transaction.
+**Tables.**
 
-**Failure modes.** `SteamClient::getOwnedGames()` returns games, `SteamClient::PRIVATE`
-(`response: {}`) or `null` (Steam failed).
-- Steam failed: keep the old snapshot, don't stamp the sync, login still succeeds.
-- Empty list for a user who already has rows: treated as a Steam hiccup, same as failure.
-- Private: set `library_private`, stamp the sync, leave rows untouched.
+```mermaid
+erDiagram
+    users ||--o{ owned_games : owns
+    games |o..o{ owned_games : "left join only"
+
+    users {
+        string steam_id PK
+        string persona_name "falls back to steam_id"
+        timestamp library_synced_at "NULL = never synced"
+        boolean library_private "private profile, not an empty library"
+    }
+    owned_games {
+        string steam_id PK,FK
+        integer app_id PK "no FK: user may own undiscovered games"
+        string name "denormalized; catalog name wins when known"
+        integer playtime_minutes
+        timestamp first_seen_at "insert-only, survives every resync"
+        timestamp last_seen_at "not advanced = no longer owned"
+    }
+    games {
+        integer app_id PK
+        json tags
+    }
+```
+
+`owned_games.app_id` has **no** foreign key on purpose: users own games the crawl has not
+discovered yet, and an FK would fail the sync or silently drop rows. Do not "fix" this.
+
+**Sync.** `LibrarySync` upserts the `users` row from `GetPlayerSummaries` and sets `last_login_at`,
+always inline, because `/api/me` reads it immediately. The library fetch is the slow part, so
+`LibraryFreshness` decides whether the user waits for it:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Classify: login callback
+    Classify --> FRESH: synced within resync_days
+    Classify --> NEVER: library_synced_at IS NULL
+    Classify --> STALE: older than resync_days
+    Classify --> FORCE_INLINE: older than max_stale_days
+
+    FRESH --> [*]: no Steam call
+    NEVER --> Inline
+    FORCE_INLINE --> Inline
+    STALE --> Deferred
+
+    Inline: sync before the response
+    Deferred: defer(), after the response flushes
+    Inline --> [*]
+    Deferred --> [*]
+```
+
+`FORCE_INLINE` is insurance, not an optimization. `defer()` runs in the same PHP process after the
+response is flushed, and PHP-FPM may kill the worker first, silently and with no error. Without the
+ceiling, a user whose `defer()` never fires would stay on a stale library forever. With it, the
+worst case is waiting once every `max_stale_days`.
+
+The deferred closure takes the `User` it closes over and touches no request or session state: both
+are already gone when it fires. Under PHPUnit `defer()` runs inline, so breaking that rule would
+pass the suite and fail only in production.
+
+```mermaid
+sequenceDiagram
+    participant C as SteamAuthController
+    participant S as LibrarySync
+    participant API as Steam Web API
+    participant DB as Postgres
+
+    C->>S: run(steamId)
+    S->>API: GetPlayerSummaries
+    S->>DB: upsert users, last_login_at
+    Note over S: LibraryFreshness decides
+    S->>API: GetOwnedGames
+    API-->>S: SteamLibrary or UpstreamUnavailable
+
+    alt truncated or unavailable
+        S->>S: log, return
+        Note over DB: library_synced_at untouched,<br/>next login retries
+    else answered
+        S->>DB: BEGIN
+        S->>DB: upsert owned_games (chunks of 1000)
+        S->>DB: library_synced_at = now(), library_private
+        S->>DB: COMMIT
+    end
+```
+
+`first_seen_at` is insert-only (excluded from the update columns of the upsert), so a resync updates
+playtime without destroying the signal behind "you picked this up recently". Rows missing from a
+later sync are never deleted: a stale `last_seen_at` is almost always an API hiccup, not a refund.
+`library_synced_at` is the **last** write inside the transaction, because stamping it before the
+upsert would let a crash leave a fresh timestamp over a partial library, stranding that user for a
+whole window with nothing to retry it.
+
+Chunks of 1000 rows because Postgres caps a statement at 65535 bound parameters, and seven columns
+times a 10k-game library would exceed it. Every chunk shares the one transaction.
+
+**Truncated responses.** Steam answers 200 with a partial list under load. A response carrying less
+than `config('library.min_retained')` (0.5) of the stored row count is rejected whole. The
+threshold is loose because refunds, family-share expiry and region changes do genuinely shrink
+libraries. A first sync has nothing to compare against, so any count is accepted, and a private
+profile is exempt because no games is the correct answer there.
+
+**Failure modes.** `getOwnedGames()` returns a `SteamLibrary` (games plus a `private` flag) or
+throws `UpstreamUnavailable`. Four outcomes that must never collapse into one:
+
+| Steam answered | Stored | `library_synced_at` |
+|---|---|---|
+| games | upserted | stamped |
+| `response: {}` (private) | old rows kept | stamped, `library_private = true` |
+| far fewer games than stored | nothing | untouched, retried next login |
+| non-2xx or transport error | nothing | untouched, retried next login |
+
 - Player summary failed on first login: user created with `persona_name = steam_id`.
-- Anything else thrown inside the sync is caught and logged, so the callback never 500s.
+- `UpstreamUnavailable` is caught and logged at warning (expected); anything else logs at error
+  (unexpected). Neither escapes, so the callback never 500s.
 
-**Catalog join.** `/api/me` left-joins `owned_games` to the crawl's `games` table for tags and review
-stats. `games` lives on `feat/catalog-crawl`; until it merges, `MeController` checks
-`Schema::hasTable('games')` (marked `ponytail:`), and `MeApiTest` creates a minimal `games` table.
+**Catalog join.** `/api/me` left-joins `owned_games` to the catalog `games` table for tags and
+review stats. The join is left, not inner, because a user owns games the crawl has not discovered
+yet; those fall back to `owned_games.name`.
+
+## Upstream failure is never data (fixed 2026-10-19)
+
+`SteamClient::get()` throws `App\Services\UpstreamUnavailable` on any transport error or non-2xx
+status, matching `SteamStore` and `SteamSpyClient`. **Only a 200 response is an answer**: an outage,
+a timeout and a revoked API key can no longer be read as "this user owns nothing", which would have
+let the coming library-sync overwrite a real library with an empty set.
+
+Degrading is now opt-in per caller rather than the default:
+
+| Caller | On `UpstreamUnavailable` | Why |
+|---|---|---|
+| `getOwnedGames()` | propagates | The write path must skip the update, not persist an empty library. |
+| `getPlayerSummary()` | catches, returns `null` | Display only; a missing persona name costs nothing. |
+| `getAppList()` | catches, returns `null` | `catalog:discover` reads `null` as "stop this run"; its cursor survives in `crawl_state`. |
+| `LibrarySync` | catches, logs, skips the write | The snapshot survives and `library_synced_at` stays stale, so the next login retries. |
+
+A private profile and a genuinely empty library are both "no games", so `getOwnedGames()` returns a
+`SteamLibrary` that carries the reason rather than a bare array. Steam gives one signal: a private
+profile answers `{"response":{}}` while an empty public library still carries `game_count`.
+
+This supersedes the `array|string|null` union with a `PRIVATE` string sentinel that
+`docs/superpowers/specs/2026-09-18-ui-auth-sync-design.md` specified. Same three outcomes, but the
+union pushed the distinction into every caller, while the result object and the exception keep it in
+one place.
+
+Asserted by `SteamClientTest::test_steam_outage_throws_instead_of_reporting_an_empty_library`,
+`test_transport_failure_throws`, `test_rejected_api_key_throws`,
+`test_private_profile_is_flagged_private` and `test_empty_public_library_is_not_private`.
+
+## pgvector
+
+`compose.yaml` runs `pgvector/pgvector:pg17` rather than `postgres:17`, because the official image
+does not ship the extension. `2026_10_19_000000_enable_pgvector.php` runs
+`CREATE EXTENSION IF NOT EXISTS vector`, guarded to the `pgsql` driver so the SQLite test suite
+still migrates. Nothing declares a `vector` column yet; the extension lands first so the migration
+that does cannot fail on a fresh database.
+
+If a later migration fails with `could not open extension control file ".../vector.control"`, the
+database is running the plain `postgres` image. Switching the image is not enough on an existing
+volume — the extension installs per database, so re-run `php artisan migrate`.
+
+Covered by `PgvectorExtensionTest`, which uses `pretend()` to capture the SQL for both drivers
+without connecting to either.
 
 ## Configuration
 
@@ -95,3 +242,33 @@ Steam endpoints are read from `config/services.php` (`services.steam.api_url`, `
 (`SteamClient`, `SteamOpenId`) receive them via `#[Config]` constructor injection; the static
 `SteamGame::fromApi` factory calls `config()` inline since the container never builds it. Protocol constants (OpenID 2.0
 namespace URIs, the `claimed_id` pattern) stay in code: they are part of the spec, not deployment settings.
+
+## Catalog crawl
+
+Three scheduled artisan commands fill the `games` table (`routes/console.php`). Production needs one
+cron entry, `* * * * * cd /app && php artisan schedule:run`; locally, run `php artisan schedule:work`.
+
+| Command | Schedule | Source | Fills |
+|---|---|---|---|
+| `catalog:discover` | daily | `IStoreService/GetAppList` (needs `STEAM_API_KEY`) | `app_id`, `name` |
+| `catalog:fetch-details` | every minute, 40 apps | Steam store `appdetails` (keyless) | description, release date, developer, publisher, price |
+| `catalog:fetch-stats` | every minute, 50 apps | SteamSpy, or Steam as fallback | `tags`, `review_count`, `positive_ratio` |
+
+Rate limits (observed, not documented): the Steam store allows about 200 requests per 5 minutes per IP;
+SteamSpy about 1 request per second, which `fetch-stats` enforces with a sleep. Batch sizes live in
+`config/catalog.php`. The first full crawl of ~120k games takes about 2-3 days.
+
+**Resumability.** Progress lives in each row (`*_fetched_at`, `*_attempts`), not in the job. Any crash or
+outage just leaves rows in the queue for the next run. Discovery keeps a page cursor in `crawl_state` and
+only advances its `last_modified_since` watermark after a full sweep, so a crash never skips apps.
+
+**Failures.** Attempts are incremented before each HTTP call, so an app that crashes the process is still
+retired after `max_attempts` (3). An upstream outage (transport error, 429, 5xx) is different: it throws
+`UpstreamUnavailable`, refunds the attempt and stops the batch, so rate limiting never retires games.
+Apps a source has no data for (delisted, unknown to SteamSpy) record `*_error` and burn an attempt.
+
+**SteamSpy fallback.** SteamSpy is a third-party service with no uptime guarantee. If it dies, set
+`CATALOG_STATS_SOURCE=steam`: stats then come from Steam genres (coarse) plus `appreviews`. The queue is
+the same rows, so the crawl continues where SteamSpy stopped. The fallback never overwrites
+SteamSpy-filled rows. Switching back to `steamspy` re-queues every row with `stats_source = 'steam'` to
+upgrade its tags. While on the fallback, `fetch-details` halves its batch because both share the store limit.

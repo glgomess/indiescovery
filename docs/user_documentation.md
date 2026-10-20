@@ -84,4 +84,9 @@ again; if it keeps failing, check that Steam is reachable.
 
 **"0 games" for an account that owns games.** Your Steam game details are private; see "Logging in".
 
+**"Steam is not answering right now".** Steam did not respond, or rejected your API key. Check
+`STEAM_API_KEY` in `.env` is set and still valid at https://steamcommunity.com/dev/apikey; otherwise
+it is a Steam outage, and the page recovers on its own. This message is deliberate — the app will
+not tell you that you own no games when it simply could not ask.
+
 **`could not find driver`.** The `pdo_pgsql` extension is not enabled — see Requirements above.
