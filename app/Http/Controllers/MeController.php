@@ -8,7 +8,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /** Serves the signed-in Steam user's profile and library to the frontend, and logs them out. */
 class MeController
@@ -60,16 +59,16 @@ class MeController
     /** Loads the user's owned games, enriched with catalog tags and review stats when the catalog has them. */
     private function games(string $steamId): array
     {
-        $query = DB::table('owned_games as o')->where('o.steam_id', $steamId)->orderByDesc('o.playtime_minutes');
+        // Left join, not inner: a user owns games the crawl has not discovered yet, and those must
+        // still appear -- with owned_games.name as the fallback title.
+        $rows = DB::table('owned_games as o')
+            ->where('o.steam_id', $steamId)
+            ->orderByDesc('o.playtime_minutes')
+            ->leftJoin('games as g', 'g.app_id', '=', 'o.app_id')
+            ->select('o.*', 'g.name as catalog_name', 'g.tags', 'g.review_count', 'g.positive_ratio')
+            ->get();
 
-        // ponytail: games ships with feat/catalog-crawl; drop this guard once that branch merges.
-        $hasCatalog = Schema::hasTable('games');
-        $hasCatalog
-            ? $query->leftJoin('games as g', 'g.app_id', '=', 'o.app_id')
-                ->select('o.*', 'g.name as catalog_name', 'g.tags', 'g.review_count', 'g.positive_ratio')
-            : $query->select('o.*');
-
-        return $query->get()->map(fn ($row) => [
+        return $rows->map(fn ($row) => [
             'appId' => (int) $row->app_id,
             'name' => $row->catalog_name ?? $row->name,
             'playtimeMinutes' => (int) $row->playtime_minutes,

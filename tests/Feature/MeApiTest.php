@@ -2,10 +2,8 @@
 
 namespace Tests\Feature;
 
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /** Covers the session-backed profile API the React app reads: /api/me and /api/logout. */
@@ -18,17 +16,6 @@ class MeApiTest extends TestCase
     /** Seeds a user with two owned games, one of which the catalog knows about. */
     private function seedProfile(): void
     {
-        // ponytail: the games table ships with feat/catalog-crawl; drop this once that branch merges.
-        if (! Schema::hasTable('games')) {
-            Schema::create('games', function (Blueprint $table) {
-                $table->unsignedInteger('app_id')->primary();
-                $table->string('name');
-                $table->json('tags')->nullable();
-                $table->unsignedInteger('review_count')->nullable();
-                $table->decimal('positive_ratio', 4, 3)->nullable();
-            });
-        }
-
         DB::table('users')->insert([
             'steam_id' => self::STEAM_ID,
             'persona_name' => 'Robin',
