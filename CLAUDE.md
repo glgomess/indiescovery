@@ -80,6 +80,32 @@ internal_documentation.md -> docs: document Steam endpoint config
 
 Use Conventional Commits types: feat, fix, refactor, docs, test, chore, build.
 
+### Rule #13: Diagram tables and bigger logic
+Whenever implementing database tables or non-trivial logic, document it with a Mermaid diagram in
+the relevant file under `docs/`. A diagram is required for: new or changed tables (`erDiagram`,
+showing columns, keys and relationships), multi-step or multi-service flows such as an auth
+handshake, a sync or a crawl (`sequenceDiagram`), and anything with states and transitions such as
+a retry or fetch queue (`stateDiagram-v2`). Put the diagram next to the prose that explains it, not
+in a separate file. Keep it updated in the same commit that changes the thing it describes -- a
+stale diagram is worse than none.
+
+Deliberately NOT diagrammed: a single function, a one-table lookup, or anything a sentence already
+explains. If the diagram is not clearer than the paragraph, delete it.
+
+Example:
+```mermaid
+erDiagram
+    users ||--o{ owned_games : owns
+    users {
+        text steam_id PK
+        timestamptz library_synced_at "NULL = never synced"
+    }
+    owned_games {
+        text steam_id PK,FK
+        integer app_id PK "no FK: user may own undiscovered games"
+    }
+```
+
 ## Routing Table
 ## Notes
 - Stack: PHP 8.5 + Laravel 13 + PHPUnit 12. Run the suite with `php artisan test`; it fakes every
