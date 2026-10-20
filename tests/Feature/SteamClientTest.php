@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Services\Steam\SteamClient;
+use App\Services\UpstreamUnavailable;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -54,12 +56,34 @@ class SteamClientTest extends TestCase
         $this->assertSame([], app(SteamClient::class)->getOwnedGames(self::STEAM_ID));
     }
 
-    /** An upstream Steam outage must not bubble a raw exception up to the caller (CLAUDE.md Rule #8). */
-    public function test_steam_outage_returns_empty_list(): void
+    /**
+     * A Steam 5xx must be distinguishable from an empty library, or a write path would persist "owns
+     * nothing" during an outage and wipe a real library.
+     */
+    public function test_steam_outage_throws_instead_of_reporting_an_empty_library(): void
     {
         Http::fake(['*/GetOwnedGames/*' => Http::response('gateway down', 500)]);
 
-        $this->assertSame([], app(SteamClient::class)->getOwnedGames(self::STEAM_ID));
+        $this->expectException(UpstreamUnavailable::class);
+        app(SteamClient::class)->getOwnedGames(self::STEAM_ID);
+    }
+
+    /** A timeout or DNS failure is also "Steam did not answer", not "the user owns nothing". */
+    public function test_transport_failure_throws(): void
+    {
+        Http::fake(fn () => throw new ConnectionException('cURL error 28: timed out'));
+
+        $this->expectException(UpstreamUnavailable::class);
+        app(SteamClient::class)->getOwnedGames(self::STEAM_ID);
+    }
+
+    /** A revoked or missing API key answers 403; reading that as an empty library would wipe every user. */
+    public function test_rejected_api_key_throws(): void
+    {
+        Http::fake(['*/GetOwnedGames/*' => Http::response('Forbidden', 403)]);
+
+        $this->expectException(UpstreamUnavailable::class);
+        app(SteamClient::class)->getOwnedGames(self::STEAM_ID);
     }
 
     /** Maps a GetPlayerSummaries payload into a SteamPlayer, keeping optional fields nullable. */
@@ -93,11 +117,19 @@ class SteamClientTest extends TestCase
         $this->assertNull(app(SteamClient::class)->getPlayerSummary(self::STEAM_ID));
     }
 
-    /** A Steam outage on the summary endpoint must also degrade to null instead of throwing. */
+    /** The summary is display-only, so an outage degrades to null rather than throwing. */
     public function test_player_summary_survives_steam_outage(): void
     {
         Http::fake(['*/GetPlayerSummaries/*' => Http::response('', 503)]);
 
         $this->assertNull(app(SteamClient::class)->getPlayerSummary(self::STEAM_ID));
+    }
+
+    /** The crawl treats a null page as "stop and retry next run", so getAppList degrades rather than throwing. */
+    public function test_app_list_survives_steam_outage(): void
+    {
+        Http::fake(['*/GetAppList/*' => Http::response('', 503)]);
+
+        $this->assertNull(app(SteamClient::class)->getAppList(null, null, 100));
     }
 }

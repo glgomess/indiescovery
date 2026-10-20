@@ -2,6 +2,7 @@
 
 namespace App\Services\Steam;
 
+use App\Services\UpstreamUnavailable;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -27,11 +28,12 @@ class SteamClient
     }
 
     /**
-     * Returns the games the user owns, or an empty list if the profile is private or Steam is unavailable.
+     * Returns the games the user owns, or an empty list when the profile is private or genuinely empty.
      *
-     * ponytail: an outage and a genuinely empty library are indistinguishable here. Harmless while
-     * nothing is persisted, but once libraries are cached this MUST NOT overwrite stored data with
-     * an empty list -- see docs/internal_documentation.md.
+     * Throws UpstreamUnavailable when Steam did not answer, which a caller that persists a library MUST
+     * let propagate rather than writing an empty set -- see docs/internal_documentation.md.
+     *
+     * @throws UpstreamUnavailable
      */
     public function getOwnedGames(string $steamId): array
     {
@@ -47,10 +49,19 @@ class SteamClient
         );
     }
 
-    /** Returns the user's public profile, or null if it does not exist or Steam is unavailable. */
+    /**
+     * Returns the user's public profile, or null if it does not exist or Steam is unavailable.
+     *
+     * The summary is display-only, so an outage degrades to null here instead of propagating.
+     */
     public function getPlayerSummary(string $steamId): ?SteamPlayer
     {
-        $response = $this->get('/ISteamUser/GetPlayerSummaries/v2/', ['steamids' => $steamId]);
+        try {
+            $response = $this->get('/ISteamUser/GetPlayerSummaries/v2/', ['steamids' => $steamId]);
+        } catch (UpstreamUnavailable) {
+            return null;
+        }
+
         $player = $response['response']['players'][0] ?? null;
 
         return $player === null ? null : SteamPlayer::fromApi($player);
@@ -62,17 +73,30 @@ class SteamClient
      */
     public function getAppList(?int $lastAppId, ?int $modifiedSince, int $maxResults): ?array
     {
-        $response = $this->get('/IStoreService/GetAppList/v1/', array_filter([
-            'include_games' => 'true',
-            'max_results' => $maxResults,
-            'last_appid' => $lastAppId,
-            'if_modified_since' => $modifiedSince,
-        ]));
+        try {
+            $response = $this->get('/IStoreService/GetAppList/v1/', array_filter([
+                'include_games' => 'true',
+                'max_results' => $maxResults,
+                'last_appid' => $lastAppId,
+                'if_modified_since' => $modifiedSince,
+            ]));
+        } catch (UpstreamUnavailable) {
+            // The crawl reads null as "stop this run"; its cursor survives in crawl_state.
+            return null;
+        }
 
         return $response['response'] ?? null;
     }
 
-    /** Performs one Steam API call, turning any transport or upstream failure into an empty array. */
+    /**
+     * Performs one Steam API call, throwing UpstreamUnavailable on any transport error or error status.
+     *
+     * Failing loudly is the safe default: only a 200 response can be read as "this is the real answer",
+     * so no caller can mistake an outage, a timeout or a revoked key for empty data. Callers that are
+     * happy to degrade catch it themselves.
+     *
+     * @throws UpstreamUnavailable
+     */
     private function get(string $path, array $query): array
     {
         try {
@@ -80,13 +104,13 @@ class SteamClient
         } catch (Throwable $e) {
             Log::warning('Steam API call failed', ['path' => $path, 'error' => $e->getMessage()]);
 
-            return [];
+            throw new UpstreamUnavailable("Steam unreachable on $path: {$e->getMessage()}", previous: $e);
         }
 
         if ($response->failed()) {
             Log::warning('Steam API returned an error', ['path' => $path, 'status' => $response->status()]);
 
-            return [];
+            throw new UpstreamUnavailable("Steam returned {$response->status()} on $path");
         }
 
         return $response->json() ?? [];
