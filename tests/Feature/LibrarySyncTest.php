@@ -7,6 +7,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /** Drives the Steam login callback end to end and asserts the user and library snapshot it persists. */
@@ -51,7 +52,7 @@ class LibrarySyncTest extends TestCase
     }
 
     /** Hits the OpenID callback as Steam would after a successful sign-in. */
-    private function login(): \Illuminate\Testing\TestResponse
+    private function login(): TestResponse
     {
         $claimedId = 'https://steamcommunity.com/openid/id/'.self::STEAM_ID;
 
@@ -135,6 +136,75 @@ class LibrarySyncTest extends TestCase
 
         $this->assertSame(1, DB::table('owned_games')->count());
         $this->assertEquals($syncedAt, User::find(self::STEAM_ID)->library_synced_at);
+    }
+
+    /**
+     * A 200 carrying far fewer games than we hold is a truncated response, not a mass refund.
+     *
+     * The zero-only guard misses this: writing it would strand the user on a bad profile for a
+     * whole resync window, because library_synced_at would be stamped fresh over partial data.
+     */
+    public function test_suspiciously_short_library_is_ignored(): void
+    {
+        $this->fakeSteam($this->games(array_fill_keys(range(440, 449), 120)));
+        $this->login();
+        $syncedAt = User::find(self::STEAM_ID)->library_synced_at;
+
+        $this->travel(8)->days();
+        $this->fakeSteam($this->games([440 => 120, 441 => 120]));
+        $this->login();
+
+        $this->assertSame(10, DB::table('owned_games')->count(), 'a truncated response must not be written');
+        $this->assertEquals($syncedAt, User::find(self::STEAM_ID)->library_synced_at);
+    }
+
+    /** A library that shrank within the threshold is a real change (refunds, family sharing) and is written. */
+    public function test_shrink_within_the_threshold_is_accepted(): void
+    {
+        $this->fakeSteam($this->games(array_fill_keys(range(440, 449), 120)));
+        $this->login();
+
+        $this->travel(8)->days();
+        $this->fakeSteam($this->games(array_fill_keys(range(440, 447), 300)));
+        $this->login();
+
+        $this->assertSame(300, (int) $this->ownedGame(440)->playtime_minutes, '8 of 10 is above the 50% floor');
+        $this->assertTrue(User::find(self::STEAM_ID)->library_synced_at->isToday());
+    }
+
+    /** The shrink guard has nothing to compare against on a first sync, so any count is accepted. */
+    public function test_shrink_guard_does_not_block_the_first_sync(): void
+    {
+        $this->fakeSteam($this->games([440 => 120]));
+
+        $this->login();
+
+        $this->assertSame(1, DB::table('owned_games')->count());
+        $this->assertNotNull(User::find(self::STEAM_ID)->library_synced_at);
+    }
+
+    /** A library past the hard ceiling is resynced even if defer() is never running in production. */
+    public function test_library_past_the_ceiling_is_resynced(): void
+    {
+        $this->fakeSteam($this->games([440 => 120]));
+        $this->login();
+
+        $this->travel(config('library.max_stale_days') + 1)->days();
+        $this->fakeSteam($this->games([440 => 999]));
+        $this->login();
+
+        $this->assertSame(999, (int) $this->ownedGame(440)->playtime_minutes);
+    }
+
+    /** A library larger than one insert's parameter budget is written in chunks, inside one transaction. */
+    public function test_large_library_is_chunked(): void
+    {
+        $this->fakeSteam($this->games(array_fill_keys(range(1, 1500), 60)));
+
+        $this->login();
+
+        $this->assertSame(1500, DB::table('owned_games')->count());
+        $this->assertNotNull(User::find(self::STEAM_ID)->library_synced_at);
     }
 
     /** A private profile is flagged and stamped, and the old snapshot is kept. */
