@@ -95,6 +95,51 @@ internal_documentation.md -> docs: document Steam endpoint config
 
 Use Conventional Commits types: feat, fix, refactor, docs, test, chore, build.
 
+### Rule #13: Logging
+Logging is extremely important. Whenever going through a path, we need to know what's going on. Whenever something breaks or is not working, we should be able to easily check the logs for errors and function calls and then trace the issue. But we also shouldn't spam our logs with useless or excessive information.
+
+Don't:
+```
+public function sum(): int
+{
+    Log::info('Initializing variables');
+    $a = 1;
+    $b = 2;
+    Log::info('Adding them');
+    $c = $a + $b;
+
+    Log::info("Returning $c");
+    return $c;
+}
+```
+
+Do:
+```
+public function verifySteamLogin(array $params): ?string
+{
+    $claimedId = $params['openid.claimed_id'] ?? '';
+    Log::info("User $claimedId returned from Steam login");
+
+    if (! preg_match(self::CLAIMED_ID_PATTERN, $claimedId, $matches)) {
+        Log::warning('Claimed ID does not match expected pattern', ['id' => $claimedId]);
+        return null;
+    }
+
+    if (! $this->steamConfirmsSignature($params)) {
+        Log::warning('Steam failed to confirm the signature', ['params' => $params, 'id' => $claimedId]);
+        return null;
+    }
+
+    return $matches[1];
+}
+```
+
+So whenever a path might fail and we're not throwing anything, we need to log it. In the example above, `verifySteamLogin` is called by the callback method. When it returns null, the callback must not log again: we already know why it failed, and a second log for the same issue is just noise. Avoid chained logs for the same issue.
+
+Following the same idea, if nothing was logged as an error for a user, it means the operation succeeded. A lack of logs is also information.
+
+We still need to know that the operation started, which is why the example logs the user returning from Steam. In short: log that something started, and log why it failed.
+
 ## Routing Table
 ## Notes
 - Stack: PHP 8.5 + Laravel 13 + PHPUnit 12. Run the suite with `php artisan test`; it fakes every
