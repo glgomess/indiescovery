@@ -41,6 +41,10 @@ class SteamClient
             'include_played_free_games' => 'true',
         ]);
 
+        if ($response !== [] && ! isset($response['response']['games'])) {
+            Log::info('Steam returned no games list, the profile is likely private', ['steam_id' => $steamId]);
+        }
+
         return array_map(
             SteamGame::fromApi(...),
             $response['response']['games'] ?? []
@@ -53,7 +57,15 @@ class SteamClient
         $response = $this->get('/ISteamUser/GetPlayerSummaries/v2/', ['steamids' => $steamId]);
         $player = $response['response']['players'][0] ?? null;
 
-        return $player === null ? null : SteamPlayer::fromApi($player);
+        if ($player === null) {
+            if ($response !== []) {
+                Log::info('Steam has no profile for this steam id', ['steam_id' => $steamId]);
+            }
+
+            return null;
+        }
+
+        return SteamPlayer::fromApi($player);
     }
 
     /** Performs one Steam API call, turning any transport or upstream failure into an empty array. */
@@ -62,17 +74,25 @@ class SteamClient
         try {
             $response = $this->request()->get($path, $query);
         } catch (Throwable $e) {
-            Log::warning('Steam API call failed', ['path' => $path, 'error' => $e->getMessage()]);
+            Log::warning('Steam API call failed', ['path' => $path, 'query' => $query, 'error' => $e->getMessage()]);
 
             return [];
         }
 
         if ($response->failed()) {
-            Log::warning('Steam API returned an error', ['path' => $path, 'status' => $response->status()]);
+            Log::warning('Steam API returned an error', ['path' => $path, 'query' => $query, 'status' => $response->status()]);
 
             return [];
         }
 
-        return $response->json() ?? [];
+        $json = $response->json();
+
+        if (! is_array($json)) {
+            Log::warning('Steam API returned a body that is not JSON', ['path' => $path, 'query' => $query]);
+
+            return [];
+        }
+
+        return $json;
     }
 }

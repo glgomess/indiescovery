@@ -40,12 +40,15 @@ class SteamOpenId
     public function verify(array $params): ?string
     {
         $claimedId = $params['openid.claimed_id'] ?? '';
+        Log::info('Visitor returned from Steam login', ['claimed_id' => $claimedId]);
 
         if (! preg_match(self::CLAIMED_ID_PATTERN, $claimedId, $matches)) {
+            Log::warning('Steam login rejected: claimed_id is not a Steam identity', ['claimed_id' => $claimedId]);
+
             return null;
         }
 
-        if (! $this->steamConfirmsSignature($params)) {
+        if (! $this->steamConfirmsSignature($params, $claimedId)) {
             return null;
         }
 
@@ -53,7 +56,7 @@ class SteamOpenId
     }
 
     /** Asks Steam to re-check the signature it issued, replacing the browser-supplied mode. */
-    private function steamConfirmsSignature(array $params): bool
+    private function steamConfirmsSignature(array $params, string $claimedId): bool
     {
         try {
             $response = Http::timeout(10)->asForm()->post(
@@ -61,11 +64,29 @@ class SteamOpenId
                 [...$params, 'openid.mode' => 'check_authentication']
             );
         } catch (Throwable $e) {
-            Log::warning('Steam OpenID verification failed', ['error' => $e->getMessage()]);
+            Log::warning('Steam login failed: could not reach Steam to verify the signature', [
+                'claimed_id' => $claimedId,
+                'error' => $e->getMessage(),
+            ]);
 
             return false;
         }
 
-        return $response->successful() && str_contains($response->body(), 'is_valid:true');
+        if (! $response->successful()) {
+            Log::warning('Steam login failed: Steam returned an error while verifying the signature', [
+                'claimed_id' => $claimedId,
+                'status' => $response->status(),
+            ]);
+
+            return false;
+        }
+
+        if (! str_contains($response->body(), 'is_valid:true')) {
+            Log::warning('Steam login rejected: Steam did not confirm the signature', ['claimed_id' => $claimedId]);
+
+            return false;
+        }
+
+        return true;
     }
 }

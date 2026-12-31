@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 /** Exercises the real routes, middleware and session to prove the Steam login flow works end to end. */
@@ -62,6 +64,84 @@ class SteamAuthFlowTest extends TestCase
         $this->get('/auth/steam/callback')
             ->assertRedirect('/auth/steam')
             ->assertSessionMissing('steam_id');
+    }
+
+    /** A successful login logs only that the visitor came back from Steam, so the absence of a warning means success. */
+    public function test_successful_callback_logs_only_the_return_from_steam(): void
+    {
+        Log::spy();
+        Http::fake(['*/openid/login' => Http::response("is_valid:true\n")]);
+
+        $this->get('/auth/steam/callback?'.http_build_query(
+            $this->callbackQuery('https://steamcommunity.com/openid/id/'.self::STEAM_ID)
+        ));
+
+        Log::shouldHaveReceived('info')->once()->withArgs(
+            fn ($message, $context) => $context['claimed_id'] === 'https://steamcommunity.com/openid/id/'.self::STEAM_ID
+        );
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    /** A signature Steam rejects is logged once with its reason, and the callback does not log it again (CLAUDE.md Rule #13). */
+    public function test_rejected_signature_is_logged_once(): void
+    {
+        Log::spy();
+        Http::fake(['*/openid/login' => Http::response("is_valid:false\n")]);
+
+        $this->get('/auth/steam/callback?'.http_build_query(
+            $this->callbackQuery('https://steamcommunity.com/openid/id/'.self::STEAM_ID)
+        ));
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn ($message) => str_contains($message, 'did not confirm the signature')
+        );
+    }
+
+    /** A claimed_id outside Steam's namespace is logged once and never sent to Steam for verification. */
+    public function test_foreign_claimed_id_is_logged_once(): void
+    {
+        Log::spy();
+        Http::fake();
+
+        $this->get('/auth/steam/callback?'.http_build_query(
+            $this->callbackQuery('https://evil.example.com/openid/id/'.self::STEAM_ID)
+        ));
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn ($message, $context) => str_contains($message, 'not a Steam identity')
+                && $context['claimed_id'] === 'https://evil.example.com/openid/id/'.self::STEAM_ID
+        );
+        Http::assertNothingSent();
+    }
+
+    /** An HTTP error from Steam during verification is logged with its status, since nothing is thrown. */
+    public function test_steam_error_during_verification_is_logged(): void
+    {
+        Log::spy();
+        Http::fake(['*/openid/login' => Http::response('', 500)]);
+
+        $this->get('/auth/steam/callback?'.http_build_query(
+            $this->callbackQuery('https://steamcommunity.com/openid/id/'.self::STEAM_ID)
+        ));
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn ($message, $context) => $context['status'] === 500
+        );
+    }
+
+    /** A connection failure while verifying is logged once and still fails closed. */
+    public function test_unreachable_steam_during_verification_is_logged(): void
+    {
+        Log::spy();
+        Http::fake(fn () => throw new ConnectionException('Connection refused'));
+
+        $this->get('/auth/steam/callback?'.http_build_query(
+            $this->callbackQuery('https://steamcommunity.com/openid/id/'.self::STEAM_ID)
+        ))->assertRedirect('/auth/steam');
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn ($message, $context) => $context['error'] === 'Connection refused'
+        );
     }
 
     /** An anonymous visitor to the home page is sent to the Steam login. */
