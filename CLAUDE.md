@@ -140,6 +140,9 @@ Following the same idea, if nothing was logged as an error for a user, it means 
 
 We still need to know that the operation started, which is why the example logs the user returning from Steam. In short: log that something started, and log why it failed.
 
+### Rule #14: Naming
+Method names should be explicit and clearly explain what the method does, without being too long. For example, inside the class `SteamOpenId`, a method called `verify` should be named `verifyLoginDataIsValid`. The same goes for variables: inside that method, the variable `claimedId` is fine, because it clearly says what it holds.
+
 ## Routing Table
 ## Notes
 - Stack: PHP 8.5 + Laravel 13 + PHPUnit 12. Run the suite with `php artisan test`; it fakes every
@@ -148,3 +151,5 @@ We still need to know that the operation started, which is why the example logs 
 - Migrated from Kotlin/Spring on 2026-09-15. The Spring Modulith rule was dropped with it: module
   boundaries are convention now, not enforced by a test. See docs/internal_documentation.md.
 - Never write the Steam API key anywhere but `.env`.
+- Never add comments explaining a log line. Comments are only for the 1-sentence class and method
+  descriptions (Rule #3) and for non-trivial hacks (Rule #4).
