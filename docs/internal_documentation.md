@@ -33,7 +33,7 @@ persistence of Steam data, and any recommendation logic. The data model is speci
 
 PHP rewrites dots in query parameter names to underscores, so `$request->query()` turns Steam's
 `openid.claimed_id` into `openid_claimed_id`. Steam's `check_authentication` verification requires
-the parameters echoed back under their original names, so `SteamAuthController::openIdParams()`
+the parameters echoed back under their original names, so `SteamAuthController::parseOpenIdParams()`
 parses the raw `QUERY_STRING` by hand instead of using the request's parsed bag. This is covered by
 `SteamAuthFlowTest::test_successful_callback_stores_steam_id_in_session`, which fails without it.
 
@@ -53,7 +53,7 @@ nobody can sign in. Accepted risk — a Steam-library product has no meaningful 
 source.
 
 **Verification requires a second round trip mid-callback.** Confirming the signature means posting
-back to `steamcommunity.com/openid/login` while the user waits. If that call fails, `verify()`
+back to `steamcommunity.com/openid/login` while the user waits. If that call fails, `verifyLoginDataIsValid()`
 returns `null` and the login is denied. This fails *closed*, which is the correct direction — a
 transport failure must never be read as a valid signature — and is asserted by
 `SteamOpenIdTest::test_it_fails_closed_when_steam_is_unreachable`.
@@ -70,3 +70,24 @@ overridable via `STEAM_API_URL`, `STEAM_LOGIN_URL`, `STEAM_MEDIA_URL`. Container
 (`SteamClient`, `SteamOpenId`) receive them via `#[Config]` constructor injection; the static
 `SteamGame::fromApi` factory calls `config()` inline since the container never builds it. Protocol constants (OpenID 2.0
 namespace URIs, the `claimed_id` pattern) stay in code: they are part of the spec, not deployment settings.
+
+## Logging
+
+Logs go to `storage/logs/laravel.log` (`LOG_STACK=single`). Each failure is logged once, at the
+place that knows why it failed (CLAUDE.md Rule #13):
+
+| Event | Where | Level |
+|---|---|---|
+| Visitor came back from Steam (login started) | `SteamOpenId::verifyLoginDataIsValid()` | info |
+| `claimed_id` is not a Steam identity | `SteamOpenId::verifyLoginDataIsValid()` | warning |
+| Steam unreachable, errored, or did not confirm the signature | `SteamOpenId::steamConfirmsSignature()` | warning |
+| Steam API transport error, HTTP error, or non-JSON body | `SteamClient::callSteamApi()` | warning |
+| No games list (private profile) / no profile for a steam id | `SteamClient::getOwnedGames()` / `getPlayerSummary()` | info |
+
+Callers do not log again: `SteamAuthController::handleSteamLoginCallback()` stays silent when `verifyLoginDataIsValid()` returns
+null, and the "private profile" / "no profile" lines are skipped when `callSteamApi()` already logged an
+outage. A login line followed by no warning means the login succeeded.
+
+OpenID callback params are never logged in full: the signature and nonce could let anyone with log access replay the
+callback. Only `claimed_id` is logged. Steam API log lines include the query (steam id), never the
+API key, which `SteamClient::buildSteamApiRequest()` adds separately.
