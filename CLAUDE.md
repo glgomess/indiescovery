@@ -17,10 +17,25 @@ Write a 1-sentence description on top of all classes and methods: Write a succin
 Document all non-trivial hacks or monkey-patches directly in code if scattered among multiple files. Always reference the other related files.
 
 ### Rule #5: Documentation
-Write end-user documentation to docs/user_documentation.md. Write a public API documentation into docs/api_documentation.md, make it production-ready so that it can be directly shared with customers; don’t include internal information there. Write a high-level internal documentation about the implementation into docs/internal_documentation.md. Never write any local memories. You must include the memories in one of these documentation markdown files instead. If needed, create additional files in the docs/#{topic}.md directory and add them to git. These are just some examples. As of the time this is being written, no public api exists yet.
+Write a public API documentation into docs/api_documentation.md, make it production-ready so that it can be directly shared with customers; don’t include internal information there. Write a high-level internal documentation about the implementation into docs/internal_documentation.md. Never write any local memories. You must include the memories in one of these documentation markdown files instead. If needed, create additional files in the docs/#{topic}.md directory and add them to git. These are just some examples. As of the time this is being written, no public api exists yet.
 
 ### Rule #6: Simplicity
-Keep things simple. Don't overcomplicate the code. Write simple, human-readable, concise code. Whenever getting to a solution, think: "could this be solved in a simpler way?". Only scenarios where the complexity is required are allowed to actually be complex. Use ponytail skill.
+Keep things simple. Don't overcomplicate the code. Write simple, human-readable, concise code. Whenever getting to a solution, think: "could this be solved in a simpler way?". Only scenarios where the complexity is required are allowed to actually be complex. Always use ponytail skill on the ultra level. We need to keep things human readable. An example of how reducing lines of code can make reading and understanding harder:
+
+Don't:
+```
+$val = array_map(($array_filter($arr1)), $arr2);
+```
+
+Do:
+```
+$val = '';
+for(i = 0..X) {
+  $val = array_filter(...);
+}
+```
+
+This example shows that you should prefer classic for loops than nesting method calls inside method calls. This is just one example of how to increase readability.
 
 ### Rule #7: E2E Feature testing
 Whenever finishing implementing a feature, test it E2E either with a browser (if applicable) or via API request. Don't just test the happy path, test unhappy paths and one or two edge case (if applicable).
@@ -35,7 +50,7 @@ When implementing, always assume the worst. If you're writing a method that fire
 Whenever I tell you that you did something wrong, I might explicitly tell you to update this file. If so, you will update the Notes section. 
 
 ### Rule #11: Avoid using hard coded values in classes
-When creatign a constant variable, think if it should be in the config section. For example, if the variable is a steam URL that likely won't change soon, it's best to be at the config section (an env var). But if it's a constant number, then it's fine to be inside a class.
+When creating a constant variable, think if it should be in the config section. For example, if the variable is a steam URL that likely won't change soon, it's best to be at the config section (an env var). But if it's a constant number, then it's fine to be inside a class.
 
 Don't:
 ```
