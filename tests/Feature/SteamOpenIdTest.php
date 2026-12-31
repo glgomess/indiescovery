@@ -33,7 +33,7 @@ class SteamOpenIdTest extends TestCase
     {
         config(['services.steam.login_url' => 'https://steam.test/openid/login']);
 
-        $url = app(SteamOpenId::class)->loginUrl(self::CALLBACK);
+        $url = app(SteamOpenId::class)->buildLoginUrl(self::CALLBACK);
 
         $this->assertStringStartsWith('https://steam.test/openid/login?', $url);
     }
@@ -41,7 +41,7 @@ class SteamOpenIdTest extends TestCase
     /** The redirect URL must carry the six openid.* parameters Steam requires, properly encoded. */
     public function test_it_builds_the_login_redirect_url(): void
     {
-        $url = app(SteamOpenId::class)->loginUrl(self::CALLBACK);
+        $url = app(SteamOpenId::class)->buildLoginUrl(self::CALLBACK);
 
         $this->assertStringStartsWith('https://steamcommunity.com/openid/login?', $url);
 
@@ -59,7 +59,7 @@ class SteamOpenIdTest extends TestCase
     {
         Http::fake(['*/openid/login' => Http::response("ns:http://specs.openid.net/auth/2.0\nis_valid:true\n")]);
 
-        $steamId = app(SteamOpenId::class)->verify(
+        $steamId = app(SteamOpenId::class)->verifyLoginDataIsValid(
             $this->callbackParams('https://steamcommunity.com/openid/id/76561197960287930')
         );
 
@@ -71,7 +71,7 @@ class SteamOpenIdTest extends TestCase
     {
         Http::fake(['*/openid/login' => Http::response("is_valid:true\n")]);
 
-        app(SteamOpenId::class)->verify($this->callbackParams('https://steamcommunity.com/openid/id/76561197960287930'));
+        app(SteamOpenId::class)->verifyLoginDataIsValid($this->callbackParams('https://steamcommunity.com/openid/id/76561197960287930'));
 
         Http::assertSent(fn ($request) => $request->method() === 'POST'
             && $request['openid.mode'] === 'check_authentication'
@@ -83,7 +83,7 @@ class SteamOpenIdTest extends TestCase
     {
         Http::fake(['*/openid/login' => Http::response("is_valid:false\n")]);
 
-        $this->assertNull(app(SteamOpenId::class)->verify(
+        $this->assertNull(app(SteamOpenId::class)->verifyLoginDataIsValid(
             $this->callbackParams('https://steamcommunity.com/openid/id/76561197960287930')
         ));
     }
@@ -93,7 +93,7 @@ class SteamOpenIdTest extends TestCase
     {
         Http::fake(['*/openid/login' => Http::response("is_valid:true\n")]);
 
-        $this->assertNull(app(SteamOpenId::class)->verify(
+        $this->assertNull(app(SteamOpenId::class)->verifyLoginDataIsValid(
             $this->callbackParams('https://evil.example.com/https://steamcommunity.com/openid/id/76561197960287930')
         ));
     }
@@ -103,7 +103,7 @@ class SteamOpenIdTest extends TestCase
     {
         Http::fake(['*/openid/login' => Http::response('', 500)]);
 
-        $this->assertNull(app(SteamOpenId::class)->verify(
+        $this->assertNull(app(SteamOpenId::class)->verifyLoginDataIsValid(
             $this->callbackParams('https://steamcommunity.com/openid/id/76561197960287930')
         ));
     }

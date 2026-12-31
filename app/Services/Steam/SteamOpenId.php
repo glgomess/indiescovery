@@ -19,7 +19,7 @@ class SteamOpenId
     private const CLAIMED_ID_PATTERN = '#^https://steamcommunity\.com/openid/id/(\d+)$#';
 
     /** Builds the URL that sends the browser to Steam to authenticate and come back to $returnTo. */
-    public function loginUrl(string $returnTo): string
+    public function buildLoginUrl(string $returnTo): string
     {
         return $this->loginUrl.'?'.http_build_query([
             'openid.ns' => 'http://specs.openid.net/auth/2.0',
@@ -37,7 +37,7 @@ class SteamOpenId
      * Fails closed on purpose: the browser controls every parameter here, so the signature must be
      * confirmed by Steam itself before the id is trusted.
      */
-    public function verify(array $params): ?string
+    public function verifyLoginDataIsValid(array $params): ?string
     {
         $claimedId = $params['openid.claimed_id'] ?? '';
         Log::info('Visitor returned from Steam login', ['claimed_id' => $claimedId]);
@@ -63,10 +63,10 @@ class SteamOpenId
                 $this->loginUrl,
                 [...$params, 'openid.mode' => 'check_authentication']
             );
-        } catch (Throwable $e) {
+        } catch (Throwable $exception) {
             Log::warning('Steam login failed: could not reach Steam to verify the signature', [
                 'claimed_id' => $claimedId,
-                'error' => $e->getMessage(),
+                'error' => $exception->getMessage(),
             ]);
 
             return false;

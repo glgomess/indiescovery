@@ -12,15 +12,15 @@ class SteamAuthController
     public function __construct(private readonly SteamOpenId $openId) {}
 
     /** Sends the visitor to Steam to sign in. */
-    public function login(): RedirectResponse
+    public function redirectToSteamLogin(): RedirectResponse
     {
-        return redirect()->away($this->openId->loginUrl(route('steam.callback')));
+        return redirect()->away($this->openId->buildLoginUrl(route('steam.callback')));
     }
 
     /** Verifies the callback with Steam and, on success, records the steam id in the session. */
-    public function callback(Request $request): RedirectResponse
+    public function handleSteamLoginCallback(Request $request): RedirectResponse
     {
-        $steamId = $this->openId->verify($this->openIdParams($request));
+        $steamId = $this->openId->verifyLoginDataIsValid($this->parseOpenIdParams($request));
 
         if ($steamId === null) {
             return redirect()->route('steam.login');
@@ -39,9 +39,9 @@ class SteamAuthController
      * Steam's OpenID parameters are all named "openid.something", so $request->query() would hand
      * back "openid_claimed_id" -- and the signature we echo back to Steam for verification has to
      * carry the original names or Steam always answers is_valid:false. Reading QUERY_STRING keeps
-     * the names intact. Related: App\Services\Steam\SteamOpenId::verify().
+     * the names intact. Related: App\Services\Steam\SteamOpenId::verifyLoginDataIsValid().
      */
-    private function openIdParams(Request $request): array
+    private function parseOpenIdParams(Request $request): array
     {
         $params = [];
 

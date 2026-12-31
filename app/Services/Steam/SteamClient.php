@@ -18,7 +18,7 @@ class SteamClient
     ) {}
 
     /** A request pre-configured with the API key, a timeout and a short retry, since Steam is flaky. */
-    private function request(): PendingRequest
+    private function buildSteamApiRequest(): PendingRequest
     {
         return Http::baseUrl($this->apiUrl)
             ->timeout(10)
@@ -35,30 +35,30 @@ class SteamClient
      */
     public function getOwnedGames(string $steamId): array
     {
-        $response = $this->get('/IPlayerService/GetOwnedGames/v1/', [
+        $body = $this->callSteamApi('/IPlayerService/GetOwnedGames/v1/', [
             'steamid' => $steamId,
             'include_appinfo' => 'true',
             'include_played_free_games' => 'true',
         ]);
 
-        if ($response !== [] && ! isset($response['response']['games'])) {
+        if ($body !== [] && ! isset($body['response']['games'])) {
             Log::info('Steam returned no games list, the profile is likely private', ['steam_id' => $steamId]);
         }
 
         return array_map(
             SteamGame::fromApi(...),
-            $response['response']['games'] ?? []
+            $body['response']['games'] ?? []
         );
     }
 
     /** Returns the user's public profile, or null if it does not exist or Steam is unavailable. */
     public function getPlayerSummary(string $steamId): ?SteamPlayer
     {
-        $response = $this->get('/ISteamUser/GetPlayerSummaries/v2/', ['steamids' => $steamId]);
-        $player = $response['response']['players'][0] ?? null;
+        $body = $this->callSteamApi('/ISteamUser/GetPlayerSummaries/v2/', ['steamids' => $steamId]);
+        $player = $body['response']['players'][0] ?? null;
 
         if ($player === null) {
-            if ($response !== []) {
+            if ($body !== []) {
                 Log::info('Steam has no profile for this steam id', ['steam_id' => $steamId]);
             }
 
@@ -69,12 +69,12 @@ class SteamClient
     }
 
     /** Performs one Steam API call, turning any transport or upstream failure into an empty array. */
-    private function get(string $path, array $query): array
+    private function callSteamApi(string $path, array $query): array
     {
         try {
-            $response = $this->request()->get($path, $query);
-        } catch (Throwable $e) {
-            Log::warning('Steam API call failed', ['path' => $path, 'query' => $query, 'error' => $e->getMessage()]);
+            $response = $this->buildSteamApiRequest()->get($path, $query);
+        } catch (Throwable $exception) {
+            Log::warning('Steam API call failed', ['path' => $path, 'query' => $query, 'error' => $exception->getMessage()]);
 
             return [];
         }
